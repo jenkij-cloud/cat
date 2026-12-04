@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="th">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,87 +18,234 @@
        3) ถ้าโมเดลไม่มีคลิปชื่อนั้น จะเด้งขยายแทน ผู้ใช้จึงยังเห็นว่าแตะแล้ว "มีอะไรเกิดขึ้น" */
     AFRAME.registerComponent('tap-action', {
       schema: {
-        clip:    { default: '' },      // ชื่อคลิปที่จะเล่นเมื่อแตะ เช่น jump
-        sound:   { default: '' },      // id ของ <audio> เช่น #meow
-        caption: { default: '' }       // คำบรรยายเสียง (ภาษาไทยได้ เพราะแสดงเป็น HTML)
+        clip: { default: '' }, // ชื่อคลิปที่จะเล่นเมื่อแตะ 1 ครั้ง เช่น animation
+        doubleClip: { default: '' }, // ชื่อคลิปที่จะเล่นเมื่อแตะ 2 ครั้ง เช่น sit
+        sound: { default: '' }, // id ของ <audio> เช่น #meow
+        caption: { default: '' }, // คำบรรยายเสียงเมื่อแตะ 1 ครั้ง
+        doubleCaption: { default: '' }  // คำบรรยายเสียงเมื่อแตะ 2 ครั้ง
       },
       init: function () {
         this.count = 0;
+        this.lastTap = 0;
+        this.sitting = false;
+        this.idleClip = '';
+        this.onAnimFinished = null;
         this.model = this.el.querySelector('[gltf-model]') || this.el;
         this.clips = [];
         this.model.addEventListener('model-loaded', e => {
           this.clips = (e.detail.model.animations || []).map(a => a.name);
+          const mixer = this.model.getAttribute('animation-mixer');
+          if (mixer && mixer.clip) this.idleClip = mixer.clip;
           window.LAB.modelInfo(e.detail.model, this.clips);
         });
-        this.el.addEventListener('click', () => this.act());
+        this.el.addEventListener('click', () => this.onTap());
+      },
+      playSoundAndCaption: function (caption) {
+        if (this.data.sound && window.LAB.soundOn) {
+          const a = document.querySelector(this.data.sound);
+          if (a) { a.currentTime = 0; a.play().catch(() => { }); }
+        }
+        if (caption) window.LAB.caption(caption);
+      },
+      bounce: function (factor) {
+        const model = this.model;
+        model.removeAttribute('animation__tap');
+        model.setAttribute('animation__tap', {
+          property: 'scale', dir: 'alternate', loop: 2, dur: 160,
+          from: AFRAME.utils.coordinates.stringify(model.getAttribute('scale')),
+          to: AFRAME.utils.coordinates.stringify(
+            Object.fromEntries(Object.entries(model.getAttribute('scale')).map(([k, v]) => [k, v * factor]))
+          )
+        });
+      },
+      clearAnimFinished: function () {
+        if (this.onAnimFinished) {
+          this.model.removeEventListener('animation-finished', this.onAnimFinished);
+          this.onAnimFinished = null;
+        }
+      },
+      onTap: function () {
+        const now = Date.now();
+        const delta = now - this.lastTap;
+        if (delta < 40) return;
+        if (this.lastTap && delta <= 450) {
+          this.lastTap = 0;
+          this.toggleSit();
+        } else {
+          this.lastTap = now;
+          this.act();
+        }
+      },
+      toggleSit: function () {
+        const d = this.data, model = this.model;
+        this.count++;
+        window.LAB.tapped(this.count);
+        this.clearAnimFinished();
+
+        const mixer = model.getAttribute('animation-mixer');
+        this.sitting = !this.sitting;
+
+        if (this.sitting) {
+          if (d.doubleClip && this.clips.includes(d.doubleClip) && mixer) {
+            if (!this.idleClip) this.idleClip = mixer.clip;
+            const mc = model.components['animation-mixer'];
+            const clip = mc && mc.model && mc.model.animations.find(a => a.name === d.doubleClip);
+            if (clip && mc.mixer) mc.mixer.clipAction(clip, mc.model).reset();
+            model.setAttribute('animation-mixer', { clip: d.doubleClip, loop: 'repeat', crossFadeDuration: 0.3 });
+          } else {
+            this.bounce(1.1);
+          }
+          this.playSoundAndCaption(d.doubleCaption || '🪑 แมวนั่งลงแล้ว! (แตะ 2 ครั้งเพื่อลุกขึ้น)');
+        } else {
+          const idle = this.idleClip || (mixer && mixer.clip);
+          if (idle && this.clips.includes(idle) && mixer) {
+            model.setAttribute('animation-mixer', { clip: idle, loop: 'repeat', crossFadeDuration: 0.3 });
+          }
+          this.playSoundAndCaption('🐾 แมวลุกขึ้นยืนแล้ว!');
+        }
       },
       act: function () {
         const d = this.data, model = this.model;
         this.count++;
         window.LAB.tapped(this.count);
 
+        // ถ้านั่งอยู่ ให้ร้องและขยับเบา ๆ ในท่านั่ง (แตะ 2 ครั้งเพื่อลุก)
+        if (this.sitting) {
+          this.bounce(1.08);
+          this.playSoundAndCaption('🪑 เมี้ยว~ (แตะ 2 ครั้งเพื่อลุกขึ้น)');
+          return;
+        }
+
         // 1) แอนิเมชัน
         const mixer = model.getAttribute('animation-mixer');
         if (d.clip && this.clips.includes(d.clip) && mixer) {
           const idle = this.idleClip || (this.idleClip = mixer.clip);
+          this.clearAnimFinished();
           // เริ่มคลิปใหม่จากเฟรมแรกทุกครั้ง (แตะซ้ำก็เล่นซ้ำได้)
           const mc = model.components['animation-mixer'];
-          const clip = mc.model.animations.find(a => a.name === d.clip);
-          mc.mixer.clipAction(clip, mc.model).reset();
+          const clip = mc && mc.model && mc.model.animations.find(a => a.name === d.clip);
+          if (clip && mc.mixer) mc.mixer.clipAction(clip, mc.model).reset();
           model.setAttribute('animation-mixer', { clip: d.clip, loop: 'once', clampWhenFinished: false, crossFadeDuration: 0.15 });
-          model.addEventListener('animation-finished', () => {
-            model.setAttribute('animation-mixer', { clip: idle, loop: 'repeat', crossFadeDuration: 0.3 });
-          }, { once: true });
+          this.onAnimFinished = () => {
+            this.onAnimFinished = null;
+            if (!this.sitting) {
+              model.setAttribute('animation-mixer', { clip: idle, loop: 'repeat', crossFadeDuration: 0.3 });
+            }
+          };
+          model.addEventListener('animation-finished', this.onAnimFinished, { once: true });
         } else {
-          model.removeAttribute('animation__tap');
-          model.setAttribute('animation__tap', { property: 'scale', dir: 'alternate', loop: 2, dur: 160,
-            from: AFRAME.utils.coordinates.stringify(model.getAttribute('scale')), to: AFRAME.utils.coordinates.stringify(
-              Object.fromEntries(Object.entries(model.getAttribute('scale')).map(([k, v]) => [k, v * 1.2]))) });
+          this.bounce(1.2);
         }
 
         // 2) เสียง + 3) คำบรรยาย
-        if (d.sound && window.LAB.soundOn) {
-          const a = document.querySelector(d.sound);
-          if (a) { a.currentTime = 0; a.play().catch(() => {}); }
-        }
-        if (d.caption) window.LAB.caption(d.caption);
+        this.playSoundAndCaption(d.caption);
       }
     });
   </script>
 
   <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@400;600&display=swap" rel="stylesheet">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #000;
-                 font-family: 'Kanit', system-ui, sans-serif; }
-    #hud { position: fixed; top: 10px; left: 10px; right: 10px; z-index: 10;
-           background: rgba(42,27,92,.85); color: #fff; border-radius: 12px;
-           padding: 10px 12px; font-size: 15px; line-height: 1.5; }
-    #hud b { color: #FFCE54; }
-    #cc { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 10;
-          max-width: 88%; background: rgba(0,0,0,.78); color: #fff; font-size: 20px;
-          padding: 8px 14px; border-radius: 10px; text-align: center; display: none; }
-    .bar { position: fixed; left: 0; right: 0; bottom: 16px; z-index: 10;
-           display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; padding: 0 8px; }
-    .bar button { border: 0; border-radius: 999px; padding: 10px 14px; font-size: 15px; font-family: inherit;
-                  background: rgba(255,255,255,.9); color: #2A1B5C; }
-    .bar button.on { background: #5A3EBD; color: #fff; }
-    #debug { position: fixed; left: 10px; right: 10px; top: 92px; z-index: 10; display: none;
-             background: rgba(255,255,255,.92); color: #2A1B5C; border-radius: 10px;
-             padding: 8px 10px; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #ffffff00;
+      font-family: 'Kanit', system-ui, sans-serif;
+    }
+
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      z-index: 10;
+      background: rgba(42, 27, 92, .85);
+      color: #fff;
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+
+    #hud b {
+      color: #FFCE54;
+    }
+
+    #cc {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%);
+      z-index: 10;
+      max-width: 88%;
+      background: rgba(0, 0, 0, .78);
+      color: #fff;
+      font-size: 20px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      text-align: center;
+      display: none;
+    }
+
+    .bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 16px;
+      z-index: 10;
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      flex-wrap: wrap;
+      padding: 0 8px;
+    }
+
+    .bar button {
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 14px;
+      font-size: 15px;
+      font-family: inherit;
+      background: rgba(255, 255, 255, .9);
+      color: #2A1B5C;
+    }
+
+    .bar button.on {
+      background: #5A3EBD;
+      color: #fff;
+    }
+
+    #debug {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      top: 92px;
+      z-index: 10;
+      display: none;
+      background: rgba(255, 255, 255, .92);
+      color: #2A1B5C;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font: 13px/1.5 ui-monospace, monospace;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
+
 <body>
   <!-- ⑥ แก้ได้: ข้อความแนะนำผู้ใช้ (UI) · เขียนภาษาไทยได้ -->
   <div id="hud" data-scan="📷 ส่องกล้องไปที่ <b>การ์ดแมว</b> ให้เห็นทั้งใบ"
-                data-found="เจอการ์ดแล้ว! <b>แตะที่แมว</b> เพื่อเล่นกับมัน">กำลังเปิดกล้อง… (กด "อนุญาต" ถ้าเบราว์เซอร์ถาม)</div>
+    data-found="เจอการ์ดแล้ว! <b>แตะที่แมว</b> เพื่อเล่น · <b>แตะ 2 ครั้ง</b> เพื่อให้นั่ง">กำลังเปิดกล้อง… (กด "อนุญาต"
+    ถ้าเบราว์เซอร์ถาม)</div>
   <div id="cc" role="status" aria-live="polite"></div>
   <div id="debug"></div>
 
   <!-- ① แก้ได้: imageTargetSrc = ไฟล์ .mind ของการ์ดเป้าหมาย (สร้างจาก MindAR Compiler ดู README)
        filterMinCF / filterBeta ลดอาการโมเดลสั่น · ลองเพิ่ม/ลดแล้วจดผลในใบงานตอนที่ 3 -->
   <a-scene mindar-image="imageTargetSrc: assets/cat-card.mind; filterMinCF: 0.0001; filterBeta: 0.001"
-           color-space="sRGB" renderer="colorManagement: true, physicallyCorrectLights"
-           vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+    color-space="sRGB" renderer="colorManagement: true, physicallyCorrectLights" vr-mode-ui="enabled: false"
+    device-orientation-permission-ui="enabled: false">
 
     <!-- ② แก้ได้: ไฟล์โมเดลและเสียง อยู่ในโฟลเดอร์ assets (ชื่อไฟล์ต้องตรงทุกตัวอักษร) -->
     <a-assets>
@@ -106,8 +254,8 @@
     </a-assets>
 
     <!-- กล้อง + ตัวตรวจการแตะ: แตะได้เฉพาะวัตถุที่มี class="clickable" (ไม่ต้องแก้) -->
-    <a-camera position="0 0 0" look-controls="enabled: false"
-              cursor="fuse: false; rayOrigin: mouse" raycaster="far: 10000; objects: .clickable"></a-camera>
+    <a-camera position="0 0 0" look-controls="enabled: false" cursor="fuse: false; rayOrigin: mouse"
+      raycaster="far: 10000; objects: .clickable"></a-camera>
 
     <a-light type="ambient" intensity="0.7"></a-light>
     <a-light type="directional" intensity="1.2" position="0.5 1 1.5"></a-light>
@@ -115,20 +263,20 @@
     <!-- targetIndex: 0 = รูปแรกในไฟล์ .mind · หน่วยในนี้ "ความกว้างของการ์ด = 1" จุด 0 0 0 คือกลางการ์ด -->
     <a-entity id="target" mindar-image-target="targetIndex: 0">
 
-      <!-- ⑤ แก้ได้: สิ่งที่เกิดขึ้นเมื่อแตะ (clip = ชื่อคลิปแอนิเมชัน · sound = id เสียง · caption = คำบรรยาย) -->
-      <a-entity id="cat" tap-action="clip: jump; sound: #meow; caption: 🔊 เมี้ยว~ (แมวกระโดดหมุนตัวอย่างดีใจ)">
+      <!-- ⑤ แก้ได้: สิ่งที่เกิดขึ้นเมื่อแตะ (clip = ชื่อคลิปแอนิเมชัน · doubleClip = คลิปเมื่อแตะ 2 ครั้ง · sound = id เสียง · caption = คำบรรยาย) -->
+      <a-entity id="cat"
+        tap-action="clip: animation2; doubleClip: sit; sound: #meow; caption: 🔊 เมี้ยว~ (แมวกระโดดอย่างดีใจ); doubleCaption: 🪑 แมวนั่งลงแล้ว! (แตะ 2 ครั้งเพื่อลุกขึ้น)">
 
         <!-- ③ แก้ได้: ตำแหน่ง/การหมุน/ขนาดของโมเดล
              การ์ดตั้งหรือเปิดบนจอ → rotation="0 0 0" · การ์ดวางราบบนโต๊ะ → rotation="90 0 0" (ให้โมเดลยืนขึ้นจากการ์ด)
              โมเดลใหญ่หรือเล็กเกิน → เปิดลิงก์ต่อท้าย ?debug ดูขนาดจริงและค่า scale ที่แนะนำ
              ④ แก้ได้: animation-mixer="clip: ชื่อคลิปที่เล่นวนตลอด" (ดูชื่อคลิปจาก ?debug) -->
-        <a-gltf-model class="clickable" src="#catModel"
-                      position="0 -0.3 0" rotation="0 0 0" scale="0.5 0.5 0.5"
-                      animation-mixer="clip: idle; loop: repeat"></a-gltf-model>
+        <a-gltf-model class="clickable" src="#catModel" position="0 -0.3 0" rotation="0 0 0" scale="0.5 0.5 0.5"
+          animation-mixer="clip: idle; loop: repeat"></a-gltf-model>
 
         <!-- พื้นที่แตะที่ใหญ่กว่าตัวแมว (มองไม่เห็น) ช่วยให้แตะโดนง่ายบนจอเล็ก · ปรับขนาดตามโมเดลของตัวเอง -->
         <a-box class="clickable" position="0 0 0" width="0.8" height="0.8" depth="0.4"
-               material="opacity: 0; transparent: true"></a-box>
+          material="opacity: 0; transparent: true"></a-box>
       </a-entity>
 
       <!-- ⑦ ท้าทาย: เพิ่มวัตถุชิ้นที่สองที่แตะได้ เช่น ปลา/ลูกบอล ใส่ class="clickable" และ tap-action ของตัวเอง
@@ -197,4 +345,5 @@
     });
   </script>
 </body>
+
 </html>
